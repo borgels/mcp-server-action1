@@ -1,4 +1,4 @@
-import { cveSegment, idSegment, type Action1GatewayClient, type QueryValue } from './client.js';
+import { Action1GatewayHttpError, cveSegment, idSegment, type Action1GatewayClient, type QueryValue } from './client.js';
 
 /**
  * The narrow operations of the embedded gateway (src/gateway/tools.ts).
@@ -647,4 +647,47 @@ export async function runAutomation(
     actions: actions.map(ACTION),
     ...(chosen ? { targets: chosen.length } : { targets: 'automation', automationTargets: own.length }),
   };
+}
+
+/** Empty: given as null or as an empty string. Anything else, a field left out among it, is not empty. */
+function givenEmpty(record: Json, field: string): boolean {
+  return Object.hasOwn(record, field) && (record[field] === null || record[field] === '');
+}
+
+/** The outcome of a delete is unknown; our own fixed note. */
+export const DELETE_OUTCOME_UNKNOWN =
+  'Action1 still answered for the automation after the delete, or could not be asked. Look it up with list_automations before trying again.';
+
+/**
+ * Deletes a scheduled automation that has never run. The schedule is read first: its last run and last instance must
+ * both be given and empty, and its deployment statuses must be read as an empty list. Anything else, a field left out
+ * among it, is refused and nothing is deleted. After the DELETE the schedule is read again: only Action1's 404 says it
+ * is gone.
+ */
+export async function deleteAutomation(client: Action1GatewayClient, input: { orgId: string; automationId: string }): Promise<Json> {
+  const orgSegment = oneOrg(input.orgId);
+  const path = `/automations/schedules/${orgSegment}/${idSegment(input.automationId, 'automationId')}`;
+  const schedule = asObject(await client.get(path));
+  if (!schedule || schedule.id !== input.automationId) {
+    throw new Error('Action1 did not answer with that automation, so nothing was deleted.');
+  }
+  if (!givenEmpty(schedule, 'last_run') || !givenEmpty(schedule, 'last_instance')) {
+    throw new Error('Refused: the automation has run, or Action1 does not say that it never ran, so it has history. Nothing was deleted.');
+  }
+  const statuses = await client.get(`${path}/deployment-statuses`);
+  const list = Array.isArray(statuses) ? statuses : asObject(statuses)?.items;
+  if (!Array.isArray(list)) throw new Error('Action1 did not give the deployment statuses as a list, so nothing was deleted.');
+  if (list.length > 0) {
+    throw new Error('Refused: the automation has deployment statuses, so it has history in Action1. Nothing was deleted.');
+  }
+  await client.delete(path);
+  try {
+    await client.get(path);
+  } catch (error) {
+    if (error instanceof Action1GatewayHttpError && error.status === 404) {
+      return { deleted: true, automationId: input.automationId };
+    }
+    return { deleted: 'unknown', automationId: input.automationId, note: DELETE_OUTCOME_UNKNOWN };
+  }
+  return { deleted: 'unknown', automationId: input.automationId, note: DELETE_OUTCOME_UNKNOWN };
 }

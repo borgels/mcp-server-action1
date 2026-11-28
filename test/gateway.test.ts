@@ -80,10 +80,20 @@ const SCHEDULE = {
 
 /** An Action1 that answers the token request and every documented read with sample data. */
 function action1(overrides: Record<string, () => Response> = {}) {
+  let removed = false;
   return vi.fn<typeof fetch>(async (url, init) => {
     const path = new URL(String(url)).pathname.replace(/^\/api\/3\.0/, '');
     const key = `${init?.method ?? 'GET'} ${path}`;
     if (overrides[key]) return overrides[key]();
+    // An automation that never ran: gone after its DELETE.
+    if (key === 'GET /automations/schedules/org-1/auto-new') {
+      return removed ? json({ developer_message: 'not here' }, 404) : json({ ...SCHEDULE, id: 'auto-new', last_run: '', last_instance: null });
+    }
+    if (key === 'GET /automations/schedules/org-1/auto-new/deployment-statuses') return json({ total_items: 0, items: [] });
+    if (key === 'DELETE /automations/schedules/org-1/auto-new') {
+      removed = true;
+      return json({ status: 'Success' });
+    }
     if (key === 'POST /oauth2/token') return json({ access_token: ACCESS_TOKEN, refresh_token: REFRESH_TOKEN, expires_in: 3600, token_type: 'Bearer' });
     if (key === 'GET /organizations') return json({ total_items: 1, items: [{ id: 'org-1', name: 'Head office', self: '/x', type: 'Organization' }] });
     if (key.startsWith('GET /endpoints/managed/') && path.endsWith('/missing-updates')) return json({ total_items: 1, items: [UPDATE] });
@@ -162,22 +172,27 @@ const CALLS: Record<string, GatewayJsonObject[]> = {
   deploy_updates: [{ orgId: 'org-1', targets: [{ type: 'endpoint', id: 'ep-1' }], packages: [{ packageId: 'pkg-1', version: '1.2.3' }] }],
   deploy_software: [{ orgId: 'org-1', targets: [{ type: 'endpoint', id: 'ep-1' }], packages: [{ packageId: 'sw-1', version: '2.0' }] }],
   run_automation: [{ orgId: 'org-1', automationId: 'auto-1' }],
+  delete_automation: [{ orgId: 'org-1', automationId: 'auto-new' }],
 };
 
 describe('Action1 gateway surface', () => {
-  it('has the agreed tool set: reads enabled by default, the everyday writes, nothing broad, nothing that writes scripts or deletes', () => {
+  it('has the agreed tool set: reads enabled by default, the everyday writes, nothing broad, nothing that writes scripts, one delete', () => {
     expect(action1GatewayTools.map(tool => tool.name)).toEqual(Object.keys(CALLS));
     const writes = action1ToolCatalog.filter(tool => tool.riskLevel !== 'read');
-    expect(writes.map(tool => tool.name)).toEqual(['set_update_approvals', 'deploy_updates', 'deploy_software', 'run_automation']);
-    expect(writes.every(tool => tool.riskLevel === 'write' && !tool.enabledByDefault)).toBe(true);
+    expect(writes.map(tool => tool.name)).toEqual(['set_update_approvals', 'deploy_updates', 'deploy_software', 'run_automation', 'delete_automation']);
+    expect(writes.every(tool => tool.riskLevel === (tool.name === 'delete_automation' ? 'destructive' : 'write') && !tool.enabledByDefault)).toBe(true);
     expect(action1ToolCatalog.filter(tool => tool.riskLevel === 'read').every(tool => tool.enabledByDefault)).toBe(true);
     expect(action1ToolCatalog.some(tool => tool.broad)).toBe(false);
-    const all = JSON.stringify(action1ToolCatalog.map(tool => [tool.name, tool.upstream]));
+    const all = JSON.stringify(action1ToolCatalog.filter(tool => tool.name !== 'delete_automation').map(tool => [tool.name, tool.upstream]));
     for (const word of ['/scripts', 'uninstall', 'delete', 'remote-session', 'audit', '/policies', '/endpoints/managed/{orgId}/{endpointId}/']) {
       expect(all.toLowerCase()).not.toContain(word);
     }
     for (const tool of action1ToolCatalog) {
-      for (const op of tool.upstream) expect(op.method === 'GET' || op.path === '/oauth2/token' || tool.riskLevel === 'write').toBe(true);
+      for (const op of tool.upstream) expect(op.method === 'GET' || op.path === '/oauth2/token' || tool.riskLevel !== 'read').toBe(true);
+      // The only DELETE is delete_automation's, of one scheduled automation.
+      for (const op of tool.upstream.filter(entry => entry.method === 'DELETE')) {
+        expect([tool.name, op.path]).toEqual(['delete_automation', '/automations/schedules/{orgId}/{automationId}']);
+      }
     }
   });
 
@@ -670,5 +685,67 @@ describe('Action1 gateway tenants', () => {
     });
     await outer.callTool('list_organizations', {});
     expect(JSON.stringify(innerResult)).toMatch(/writes are disabled/);
+  });
+});
+
+describe('Action1 gateway: deleting an automation that never ran', () => {
+  const NEVER_RAN = { ...SCHEDULE, id: 'auto-new', last_run: '', last_instance: null };
+  const deletes = (fetchImpl: ReturnType<typeof action1>) => fetchImpl.mock.calls.filter(([, init]) => init?.method === 'DELETE').length;
+
+  it('reads the automation and its deployment statuses, deletes it, reads again and says it is gone', async () => {
+    const fetchImpl = action1();
+    const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool('delete_automation', { orgId: 'org-1', automationId: 'auto-new' });
+    expect(result.isError, JSON.stringify(result)).toBeUndefined();
+    expect(result.structuredContent).toEqual({ deleted: true, automationId: 'auto-new' });
+    expect(fetchImpl.mock.calls.map(([url, init]) => requestOf(url, init)).filter(r => !r.endsWith('/oauth2/token'))).toEqual([
+      'GET /automations/schedules/org-1/auto-new',
+      'GET /automations/schedules/org-1/auto-new/deployment-statuses',
+      'DELETE /automations/schedules/org-1/auto-new',
+      'GET /automations/schedules/org-1/auto-new',
+    ]);
+  });
+
+  it('refuses, and deletes nothing, an automation that ran, does not say, or has deployment statuses', async () => {
+    const { last_run: _r, ...noLastRun } = NEVER_RAN;
+    const { last_instance: _i, ...noLastInstance } = NEVER_RAN;
+    const cases: Array<Record<string, () => Response>> = [
+      { 'GET /automations/schedules/org-1/auto-new': () => json({ ...NEVER_RAN, last_run: '2026-11-01 10:00:00' }) },
+      { 'GET /automations/schedules/org-1/auto-new': () => json({ ...NEVER_RAN, last_instance: 'run-1' }) },
+      { 'GET /automations/schedules/org-1/auto-new': () => json(noLastRun) },
+      { 'GET /automations/schedules/org-1/auto-new': () => json(noLastInstance) },
+      { 'GET /automations/schedules/org-1/auto-new': () => json({ ...NEVER_RAN, id: 'auto-other' }) },
+      { 'GET /automations/schedules/org-1/auto-new/deployment-statuses': () => json({ total_items: 1, items: [{ endpoint_id: 'ep-1', status: 'Success' }] }) },
+      { 'GET /automations/schedules/org-1/auto-new/deployment-statuses': () => json({ total_items: 0 }) },
+      { 'GET /automations/schedules/org-1/auto-new/deployment-statuses': () => json({}, 403) },
+    ];
+    for (const overrides of cases) {
+      const fetchImpl = action1(overrides);
+      const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool('delete_automation', { orgId: 'org-1', automationId: 'auto-new' });
+      expect(result.isError, Object.keys(overrides).join()).toBe(true);
+      expect(deletes(fetchImpl)).toBe(0);
+    }
+  });
+
+  it('says unknown when Action1 still answers for the automation after, or the read after fails otherwise', async () => {
+    for (const after of [() => json(NEVER_RAN), () => json({}, 500)]) {
+      let sent = false;
+      const fetchImpl = action1({
+        'GET /automations/schedules/org-1/auto-new': () => (sent ? after() : json(NEVER_RAN)),
+        'DELETE /automations/schedules/org-1/auto-new': () => {
+          sent = true;
+          return json({ status: 'Success' });
+        },
+      });
+      const result = await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool('delete_automation', { orgId: 'org-1', automationId: 'auto-new' });
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent).toMatchObject({ deleted: 'unknown' });
+    }
+  });
+
+  it('refuses "all" as organization and is off when writes are off', async () => {
+    const fetchImpl = action1();
+    expect((await gateway(fetchImpl, { policy: { enableWrites: true } }).callTool('delete_automation', { orgId: 'all', automationId: 'auto-new' })).isError).toBe(true);
+    expect((await gateway(fetchImpl, { policy: { enableWrites: false } }).callTool('delete_automation', { orgId: 'org-1', automationId: 'auto-new' })).isError).toBe(true);
+    expect(deletes(fetchImpl)).toBe(0);
   });
 });

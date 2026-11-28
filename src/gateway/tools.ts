@@ -18,6 +18,7 @@ import {
   listSoftwareRepository,
   deployUpdates,
   deploySoftware,
+  deleteAutomation,
   runAutomation,
   MAX_TARGETS,
 } from './ops.js';
@@ -30,8 +31,9 @@ import { currentInstancePolicy, currentOfferedTools, TOOL_PREFIX } from './scope
  * administrator: approving or declining updates, deploying updates or a
  * package from the software repository to named computers, and
  * running an automation an Action1 administrator has already set up. No tool
- * writes a script or an action, removes software, opens a remote session,
- * changes settings, users or roles, or deletes. A run always belongs to one
+ * writes a script or an action, removes software, opens a remote session, or
+ * changes settings, users or roles. One tool deletes: delete_automation,
+ * marked destructive, deletes a scheduled automation that has never run. A run always belongs to one
  * organization and names its targets ("all" is refused), except
  * run_automation without targets, which uses the automation's own. The host
  * decides per role who gets which tool; every change is a `write` tool, off
@@ -42,7 +44,7 @@ import { currentInstancePolicy, currentOfferedTools, TOOL_PREFIX } from './scope
 export type GatewayRiskLevel = 'read' | 'write' | 'destructive';
 
 export interface GatewayUpstreamOperation {
-  readonly method: 'GET' | 'POST';
+  readonly method: 'GET' | 'POST' | 'DELETE';
   readonly path: string;
 }
 
@@ -63,6 +65,7 @@ export interface GatewayTool {
 const TOKEN: GatewayUpstreamOperation = { method: 'POST', path: '/oauth2/token' };
 const get = (path: string): GatewayUpstreamOperation => ({ method: 'GET', path });
 const post = (path: string): GatewayUpstreamOperation => ({ method: 'POST', path });
+const del = (path: string): GatewayUpstreamOperation => ({ method: 'DELETE', path });
 
 const id = (what: string) => z.string().trim().min(1).max(200).describe(what);
 const orgId = id('Organization id from list_organizations, or "all" for every organization the credentials can see.');
@@ -360,6 +363,22 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = defineTools([
     }),
     run: (client, input) => runAutomation(client, input as never),
   },
+  {
+    name: 'delete_automation',
+    title: 'Delete Action1 automation that never ran',
+    description:
+      'Delete a scheduled automation (kind=schedules in list_automations) that has never run. This cannot be undone. Reads it first and refuses one whose last run or last instance is set or not given, or whose deployment statuses are not an empty list: an automation that has run has history in Action1. Reads it again after: deleted is true only when Action1 no longer finds it, otherwise "unknown". One organization, never "all".',
+    riskLevel: 'destructive',
+    summary: 'Action1 automation delete: see deleted for the outcome.',
+    upstream: [
+      TOKEN,
+      get('/automations/schedules/{orgId}/{automationId}'),
+      get('/automations/schedules/{orgId}/{automationId}/deployment-statuses'),
+      del('/automations/schedules/{orgId}/{automationId}'),
+    ],
+    schema: z.strictObject({ orgId: oneOrgId, automationId: id('Automation id from list_automations (kind=schedules).') }),
+    run: (client, input) => deleteAutomation(client, input as never),
+  },
 ]);
 
 export const GATEWAY_TOOL_NAMES: readonly string[] = GATEWAY_TOOLS.map(tool => `${TOOL_PREFIX}${tool.name}`);
@@ -431,6 +450,9 @@ export async function runGatewayTool(tool: GatewayTool, client: Action1GatewayCl
       tool.riskLevel === 'read'
         ? (Object.assign(Object.create(client) as Action1GatewayClient, {
             post: async () => {
+              throw new Error(`Read tool ${tool.name} attempted a change in Action1; refused.`);
+            },
+            delete: async () => {
               throw new Error(`Read tool ${tool.name} attempted a change in Action1; refused.`);
             },
           }) as Action1GatewayClient)
