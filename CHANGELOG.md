@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0 (2026-11-29)
+
+- Gateway: new tool `delete_automation` (`riskLevel: 'destructive'`, off by
+  default like every change) deletes a scheduled automation that has never
+  run. It reads the automation first and refuses, sending nothing, when
+  `last_run` or `last_instance` is set or left out, or when the deployment
+  statuses are not read as an empty list; after the DELETE it reads the
+  automation again: `deleted: true` only on Action1's 404, otherwise
+  `deleted: "unknown"` with a fixed note.
+- `Action1GatewayClient.delete` sends a DELETE; a read tool's view of the
+  client refuses it.
+- Not added: deleting a computer (its update and vulnerability records are
+  history in Action1) and uninstalling software.
+
 ## 0.6.1 (2026-11-22)
 
 - Gateway: `deploy_updates`, `deploy_software` and `run_automation` take only named computers as targets, never a

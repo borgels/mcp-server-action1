@@ -180,6 +180,11 @@ export class Action1GatewayClient {
     return this.request<T>('POST', path, undefined, body);
   }
 
+  /** A DELETE: only delete_automation sends one, after its checks (src/gateway/ops.ts). */
+  async delete<T>(path: string): Promise<T> {
+    return this.request<T>('DELETE', path);
+  }
+
   buildUrl(path: string, query?: Record<string, QueryValue>): string {
     if (!path.startsWith('/') || path.includes('..') || path.includes('\\') || path.includes('?') || path.includes('#')) {
       throw new Error('Refusing a request path outside the Action1 API.');
@@ -252,7 +257,7 @@ export class Action1GatewayClient {
     return { value: body.access_token, expiresAt: Date.now() + seconds * 1000 };
   }
 
-  private async request<T>(method: 'GET' | 'POST', path: string, query?: Record<string, QueryValue>, body?: unknown): Promise<T> {
+  private async request<T>(method: 'GET' | 'POST' | 'DELETE', path: string, query?: Record<string, QueryValue>, body?: unknown): Promise<T> {
     const url = this.buildUrl(path, query);
     const token = await this.accessToken();
     const headers: Record<string, string> = { Accept: 'application/json', Authorization: `Bearer ${token}` };
