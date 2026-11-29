@@ -20,7 +20,9 @@ import {
   deploySoftware,
   deleteAutomation,
   runAutomation,
+  uninstallSoftware,
   MAX_TARGETS,
+  MAX_UNINSTALL_TARGETS,
 } from './ops.js';
 import { currentInstancePolicy, currentOfferedTools, TOOL_PREFIX } from './scope.js';
 
@@ -31,9 +33,10 @@ import { currentInstancePolicy, currentOfferedTools, TOOL_PREFIX } from './scope
  * administrator: approving or declining updates, deploying updates or a
  * package from the software repository to named computers, and
  * running an automation an Action1 administrator has already set up. No tool
- * writes a script or an action, removes software, opens a remote session, or
- * changes settings, users or roles. One tool deletes: delete_automation,
- * marked destructive, deletes a scheduled automation that has never run. A run always belongs to one
+ * writes a script or an action, opens a remote session, or changes settings,
+ * users or roles. Two tools are marked destructive: delete_automation deletes a
+ * scheduled automation that has never run, and uninstall_software removes one
+ * program, checked as installed, from named computers. A run always belongs to one
  * organization and names its targets ("all" is refused), except
  * run_automation without targets, which uses the automation's own. The host
  * decides per role who gets which tool; every change is a `write` tool, off
@@ -76,16 +79,18 @@ const pageShape = {
 };
 const status3 = z.enum(['SUCCESS', 'WARNING', 'ERROR']);
 const oneOrgId = id('Organization id from list_organizations (one organization, not "all").');
-const targetList = z
-  .array(
-    z.strictObject({
-      type: z.enum(['endpoint']).describe('A computer (id from list_endpoints). Groups are not targets: a group can hold every computer.'),
-      id: id('Endpoint id.'),
-    }),
-  )
-  .min(1)
-  .max(MAX_TARGETS)
-  .describe('The computers, named one by one (list_endpoint_groups with members gives a group\'s computers).');
+const targetsOf = (max: number) =>
+  z
+    .array(
+      z.strictObject({
+        type: z.enum(['endpoint']).describe('A computer (id from list_endpoints). Groups are not targets: a group can hold every computer.'),
+        id: id('Endpoint id.'),
+      }),
+    )
+    .min(1)
+    .max(max)
+    .describe('The computers, named one by one (list_endpoint_groups with members gives a group\'s computers).');
+const targetList = targetsOf(MAX_TARGETS);
 const packageList = (from: string) =>
   z
     .array(
@@ -378,6 +383,35 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = defineTools([
     ],
     schema: z.strictObject({ orgId: oneOrgId, automationId: id('Automation id from list_automations (kind=schedules).') }),
     run: (client, input) => deleteAutomation(client, input as never),
+  },
+  {
+    name: 'uninstall_software',
+    title: 'Uninstall software from Action1 computers',
+    description:
+      'Uninstall one program now from named computers in one organization (at most 10), as an Action1 run with its Uninstall Software action, without restarting them. Name the program exactly as get_installed_software lists it (with endpointId), and the version when more than one is installed. Reads the installed software of every named computer first and refuses, sending nothing, when the program is not installed there under that name and version, when the computers have different versions, or when Action1 does not say it can uninstall it (Windows, exe, msi or msix install, _AutoUninstall yes). Never a wildcard, a range or a group. After starting the run it reads its status once: each computer is queued, running, succeeded, failed or unknown, as Action1 states it; only succeeded means Action1 reports the program uninstalled. Reinstalling is a new deployment. One organization, never "all".',
+    riskLevel: 'destructive',
+    summary: 'Action1 uninstall started: see computers for what happened on each.',
+    upstream: [
+      TOKEN,
+      get('/installed-software/{orgId}/data/{endpointId}'),
+      post('/automations/instances/{orgId}'),
+      get('/automations/instances/{orgId}/{automationId}/endpoint-results'),
+    ],
+    schema: z.strictObject({
+      orgId: oneOrgId,
+      targets: targetsOf(MAX_UNINSTALL_TARGETS),
+      program: z.strictObject({
+        name: z.string().trim().min(1).max(250).describe('The program name exactly as get_installed_software lists it (Name). No wildcards.'),
+        version: z
+          .string()
+          .trim()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe('The exact version as get_installed_software lists it (Version). Needed when more than one is installed.'),
+      }),
+    }),
+    run: (client, input) => uninstallSoftware(client, input as never),
   },
 ]);
 
