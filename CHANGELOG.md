@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.8.0 (2026-11-29)
+
+- Gateway: new tool `uninstall_software` (`riskLevel: 'destructive'`, off by
+  default like every change) uninstalls one program from named computers (at
+  most 10, never a group or `all`) in one organization, as an Action1 run with
+  the Uninstall Software action (`uninstall_program`) and no restart. It first
+  reads the installed software of every named computer and refuses, sending
+  nothing, when the program is not installed there under exactly that name
+  (and version), when it is installed in more than one version and none is
+  given, when the computers have different versions or install types, or when
+  Action1 does not say it can uninstall it (Windows, an `exe`, `msi` or `msix`
+  install, `_AutoUninstall` `yes`). Action1 gets the program by name, install
+  type and one exact version, never a wildcard or a range. After the run
+  starts it reads the run's endpoint results once and gives each computer's
+  outcome (`queued`, `running`, `succeeded`, `failed` or `unknown`) with a
+  fixed note; `succeeded` only on Action1's `Success`.
+- `get_installed_software` also returns `_AutoUninstall`, so the AI can see
+  which programs Action1 can uninstall.
+
 ## 0.7.0 (2026-11-29)
 
 - Gateway: new tool `delete_automation` (`riskLevel: 'destructive'`, off by

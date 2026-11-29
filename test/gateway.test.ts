@@ -109,13 +109,14 @@ function action1(overrides: Record<string, () => Response> = {}) {
     if (key === 'GET /vulnerabilities/org-1/CVE-2026-1234') return json({ cve_id: 'CVE-2026-1234', description: 'A flaw.' });
     if (key === 'GET /vulnerabilities/org-1/CVE-2026-1234/endpoints') return json({ total_items: 1, items: [{ endpoint_id: 'ep-1', endpoint_name: 'Laptop 7', user: 'jdoe', OS: 'Windows' }] });
     if (key === 'GET /vulnerabilities/org-1/CVE-2026-1234/remediations') return json({ total_items: 1, items: [{ remediation_id: 'r-1', product_name: 'X', remediated_by: { id: 'u-1', display_name: 'Admin', email: 'admin@example.com' } }] });
-    if (key.startsWith('GET /installed-software/org-1/data')) return json({ total_items: 1, items: [{ id: 'row-1', fields: { Name: 'Example Browser', Version: '1.2.0', 'Installed For': 'jdoe', 'Install Location': 'C:\\x' }, drilldown: '/x' }] });
+    if (key.startsWith('GET /installed-software/org-1/data')) return json({ total_items: 1, items: [{ id: 'row-1', fields: { Name: 'Example Browser', Version: '1.2.0', Platform: 'Windows', 'Install Type': 'exe', _AutoUninstall: 'yes', 'Installed For': 'jdoe', 'Install Location': 'C:\\x' }, drilldown: '/x' }] });
     if (key === 'GET /automations/schedules/org-1') return json({ total_items: 1, items: [SCHEDULE] });
     if (key === 'GET /automations/schedules/org-1/auto-1') return json(SCHEDULE);
     if (key === 'GET /automations/instances/org-1') return json({ total_items: 1, items: [{ id: 'run-1', name: 'Weekly cleanup', status: 'Completed', actions: SCHEDULE.actions }] });
     if (key === 'GET /automations/instances/org-1/run-1') return json({ id: 'run-1', name: 'Weekly cleanup', status: 'Completed' });
     if (key === 'GET /automations/instances/org-1/run-1/endpoint-results') return json({ total_items: 1, items: [{ endpoint_id: 'ep-1', endpoint_name: 'Laptop 7', status: 'Success', output: 'secret output', address: '10.0.0.1' }] });
     if (key === 'POST /automations/instances/org-1') return json({ id: 'run-2', name: 'started', status: 'Running', self: '/x' });
+    if (key === 'GET /automations/instances/org-1/run-2/endpoint-results') return json({ total_items: 1, items: [{ endpoint_id: 'ep-1', status: 'Pending', output: 'secret output' }] });
     if (key === 'GET /software-repository/org-1') return json({ total_items: 1, items: [{ id: 'sw-1', name: 'Example Editor', vendor: 'Example Inc.', install_switches: '/S', versions: [{ id: 'v-1', version: '2.0', binary_id: 'b' }] }] });
     if (key === 'GET /software-repository/org-1/sw-1') return json({ id: 'sw-1', name: 'Example Editor', versions: [{ id: 'v-1', version: '2.0', file_name: 'x.exe' }] });
     if (key === 'GET /reports/all') return json({ total_items: 1, items: [{ id: 'rep-1', name: 'Missing updates', report_data: '/x' }] });
@@ -173,17 +174,19 @@ const CALLS: Record<string, GatewayJsonObject[]> = {
   deploy_software: [{ orgId: 'org-1', targets: [{ type: 'endpoint', id: 'ep-1' }], packages: [{ packageId: 'sw-1', version: '2.0' }] }],
   run_automation: [{ orgId: 'org-1', automationId: 'auto-1' }],
   delete_automation: [{ orgId: 'org-1', automationId: 'auto-new' }],
+  uninstall_software: [{ orgId: 'org-1', targets: [{ type: 'endpoint', id: 'ep-1' }], program: { name: 'Example Browser' } }],
 };
 
 describe('Action1 gateway surface', () => {
-  it('has the agreed tool set: reads enabled by default, the everyday writes, nothing broad, nothing that writes scripts, one delete', () => {
+  it('has the agreed tool set: reads enabled by default, the everyday writes, nothing broad, nothing that writes scripts, one delete, one uninstall', () => {
     expect(action1GatewayTools.map(tool => tool.name)).toEqual(Object.keys(CALLS));
     const writes = action1ToolCatalog.filter(tool => tool.riskLevel !== 'read');
-    expect(writes.map(tool => tool.name)).toEqual(['set_update_approvals', 'deploy_updates', 'deploy_software', 'run_automation', 'delete_automation']);
-    expect(writes.every(tool => tool.riskLevel === (tool.name === 'delete_automation' ? 'destructive' : 'write') && !tool.enabledByDefault)).toBe(true);
+    expect(writes.map(tool => tool.name)).toEqual(['set_update_approvals', 'deploy_updates', 'deploy_software', 'run_automation', 'delete_automation', 'uninstall_software']);
+    const destructive = new Set(['delete_automation', 'uninstall_software']);
+    expect(writes.every(tool => tool.riskLevel === (destructive.has(tool.name) ? 'destructive' : 'write') && !tool.enabledByDefault)).toBe(true);
     expect(action1ToolCatalog.filter(tool => tool.riskLevel === 'read').every(tool => tool.enabledByDefault)).toBe(true);
     expect(action1ToolCatalog.some(tool => tool.broad)).toBe(false);
-    const all = JSON.stringify(action1ToolCatalog.filter(tool => tool.name !== 'delete_automation').map(tool => [tool.name, tool.upstream]));
+    const all = JSON.stringify(action1ToolCatalog.filter(tool => !destructive.has(tool.name)).map(tool => [tool.name, tool.upstream]));
     for (const word of ['/scripts', 'uninstall', 'delete', 'remote-session', 'audit', '/policies', '/endpoints/managed/{orgId}/{endpointId}/']) {
       expect(all.toLowerCase()).not.toContain(word);
     }
@@ -194,6 +197,13 @@ describe('Action1 gateway surface', () => {
         expect([tool.name, op.path]).toEqual(['delete_automation', '/automations/schedules/{orgId}/{automationId}']);
       }
     }
+    // uninstall_software reads installed software and its run's results, and starts one run: nothing else.
+    expect(action1ToolCatalog.find(tool => tool.name === 'uninstall_software')!.upstream).toEqual([
+      { method: 'POST', path: '/oauth2/token' },
+      { method: 'GET', path: '/installed-software/{orgId}/data/{endpointId}' },
+      { method: 'POST', path: '/automations/instances/{orgId}' },
+      { method: 'GET', path: '/automations/instances/{orgId}/{automationId}/endpoint-results' },
+    ]);
   });
 
   it('has a deeply frozen catalog equal to the tool definitions, with strict input schemas', () => {

@@ -142,7 +142,9 @@ const REMEDIATION = projector({
   remediated_by: projector({ display_name: plain }),
 });
 
-const INSTALLED_FIELDS = new Set(['Name', 'Vendor', 'Version', 'Platform', 'Endpoints', 'Update Status', 'Install Type', 'Install Date']);
+const INSTALLED_FIELDS = new Set([
+  'Name', 'Vendor', 'Version', 'Platform', 'Endpoints', 'Update Status', 'Install Type', 'Install Date', '_AutoUninstall',
+]);
 const INSTALLED_SOFTWARE = projector({
   id: plain,
   fields: value => {
@@ -490,8 +492,8 @@ function oneOrg(orgId: string): string {
  * (or more than MAX_TARGETS), so naming one would get round both limits. "All" (the name Action1 gives every computer)
  * is refused as an id, so a run made here always names its computers.
  */
-function targets(list: readonly TargetInput[]): Array<{ id: string; type: 'Endpoint' }> {
-  if (list.length === 0 || list.length > MAX_TARGETS) throw new Error(`Name between 1 and ${MAX_TARGETS} computers.`);
+function targets(list: readonly TargetInput[], max = MAX_TARGETS): Array<{ id: string; type: 'Endpoint' }> {
+  if (list.length === 0 || list.length > max) throw new Error(`Name between 1 and ${max} computers.`);
   const seen = new Set<string>();
   return list.map(target => {
     if ((target as { type: string }).type !== 'endpoint') {
@@ -690,4 +692,206 @@ export async function deleteAutomation(client: Action1GatewayClient, input: { or
     return { deleted: 'unknown', automationId: input.automationId, note: DELETE_OUTCOME_UNKNOWN };
   }
   return { deleted: 'unknown', automationId: input.automationId, note: DELETE_OUTCOME_UNKNOWN };
+}
+
+// --- Uninstalling a program from named computers ---
+
+export interface ProgramInput {
+  /** The name exactly as Action1 lists it in the installed software of the computers. */
+  name: string;
+  /** The version exactly as Action1 lists it; without it, the one version installed on every named computer. */
+  version?: string;
+}
+
+/** Most computers one uninstall may name: each is read before anything is sent. */
+export const MAX_UNINSTALL_TARGETS = 10;
+const INSTALLED_PAGE = 100;
+/** Most pages of installed software read per computer (2,000 rows); a computer with more is refused. */
+const MAX_INSTALLED_PAGES = 20;
+/** The install types Action1 can uninstall by name (its AutoUninstallPackage). */
+const UNINSTALL_TYPES: ReadonlySet<string> = new Set(['exe', 'msi', 'msix']);
+
+/** Control characters, and the wildcards a name or version must never carry. */
+const CONTROL = /[\u0000-\u001f\u007f]/;
+
+function programName(value: string): string {
+  const name = value.trim();
+  if (name === '' || CONTROL.test(name) || /[*?]/.test(name)) {
+    throw new Error('Refused: name one program exactly as Action1 lists it, without wildcards. Nothing was sent.');
+  }
+  return name;
+}
+
+/** One exact version: never a wildcard or a range ("*", "< x.y"), which Action1 would read as many versions. */
+function exactVersion(value: string): string {
+  const version = value.trim();
+  if (version === '' || CONTROL.test(version) || version.includes('*') || /^[<>=]/.test(version)) {
+    throw new Error('Refused: give one exact version as Action1 lists it, never a wildcard or a range. Nothing was sent.');
+  }
+  return version;
+}
+
+/** Every installed-software row of one computer that Action1 finds with the program name. */
+async function installedRows(client: Action1GatewayClient, orgSegment: string, endpointId: string, name: string): Promise<Json[]> {
+  const path = `/installed-software/${orgSegment}/data/${idSegment(endpointId, 'endpointId')}`;
+  const rows: Json[] = [];
+  let from = 0;
+  for (let read = 0; read < MAX_INSTALLED_PAGES; read += 1) {
+    const raw = asObject(await client.get(path, { limit: INSTALLED_PAGE, from, filter: name }));
+    const items = raw?.items;
+    if (!Array.isArray(items)) {
+      throw new Error('Action1 did not give the installed software of a computer as a list, so nothing was sent.');
+    }
+    for (const item of items) {
+      const row = asObject(item);
+      if (row) rows.push(row);
+    }
+    from += items.length;
+    const total = Number(raw?.total_items);
+    const more = Number.isFinite(total) ? from < total : items.length === INSTALLED_PAGE;
+    if (items.length === 0 || !more) return rows;
+  }
+  throw new Error('A computer lists too much installed software under that name to check it, so nothing was sent.');
+}
+
+interface Found {
+  version: string;
+  installType: string;
+}
+
+/**
+ * The program as it is installed on one computer: the rows whose name (and version, when given) equal the input
+ * exactly. Refused, with nothing sent, when there is none, when it is installed in more than one version and no version
+ * was given, or when Action1 does not say it can uninstall it (Windows, an exe, msi or msix install, auto-uninstall
+ * "yes").
+ */
+function foundOn(rows: readonly Json[], endpointId: string, program: { name: string; version?: string }): Found {
+  const matches = rows
+    .map(row => asObject(row.fields) ?? {})
+    .filter(fields => fields.Name === program.name && (program.version === undefined || fields.Version === program.version));
+  if (matches.length === 0) {
+    throw new Error(
+      `Refused: ${program.version === undefined ? 'the program' : 'that version of the program'} is not installed on computer ${endpointId} as Action1 lists it. Nothing was sent.`,
+    );
+  }
+  const versions = new Set(matches.map(fields => fields.Version));
+  if (versions.size > 1) {
+    throw new Error(`Refused: the program is installed in more than one version on computer ${endpointId}; give the version. Nothing was sent.`);
+  }
+  const types = new Set(matches.map(fields => fields['Install Type']));
+  const [fields] = matches;
+  const installType = fields!['Install Type'];
+  const version = fields!.Version;
+  if (
+    types.size !== 1 ||
+    typeof installType !== 'string' ||
+    !UNINSTALL_TYPES.has(installType) ||
+    !matches.every(entry => entry._AutoUninstall === 'yes' && entry.Platform === 'Windows') ||
+    typeof version !== 'string'
+  ) {
+    throw new Error(
+      `Refused: Action1 does not say it can uninstall the program on computer ${endpointId} (a Windows exe, msi or msix install with auto-uninstall). Nothing was sent.`,
+    );
+  }
+  return { version: exactVersion(version), installType };
+}
+
+/** What happened on one computer, as our own fixed outcome and text, from the status Action1 gives. */
+export const UNINSTALL_OUTCOMES = {
+  Pending: ['queued', 'Action1 has queued the uninstall; the computer has not started it yet (it may be offline).'],
+  Running: ['running', 'The computer is uninstalling the program now; it is not finished.'],
+  Success: ['succeeded', 'Action1 reports that the uninstall finished successfully on this computer.'],
+  Error: ['failed', 'Action1 reports that the uninstall failed on this computer; the program may still be installed.'],
+  Stopped: ['failed', 'Action1 stopped the run before it finished on this computer; the program may still be installed.'],
+  Warning: ['unknown', 'Action1 finished with a warning on this computer; check get_installed_software before saying the program is gone.'],
+} as const satisfies Record<string, readonly [string, string]>;
+export const UNINSTALL_STATUS_UNKNOWN =
+  'Action1 gave no status for this computer yet. Look the run up with list_automations (kind=instances, endpointResults) before saying the program is gone.';
+
+/** The outcome on each named computer, read from the run's endpoint results; unknown wherever they say nothing. */
+async function outcomes(
+  client: Action1GatewayClient,
+  orgSegment: string,
+  runId: unknown,
+  endpoints: ReadonlyArray<{ id: string }>,
+): Promise<Json[]> {
+  const unknown = endpoints.map(endpoint => ({ endpointId: endpoint.id, outcome: 'unknown', note: UNINSTALL_STATUS_UNKNOWN }));
+  if (typeof runId !== 'string') return unknown;
+  let items: unknown;
+  try {
+    // An id that is not an Action1 id is refused by idSegment, and the outcome stays unknown.
+    items = asObject(
+      await client.get(`/automations/instances/${orgSegment}/${idSegment(runId, 'runId')}/endpoint-results`, { limit: INSTALLED_PAGE, from: 0 }),
+    )?.items;
+  } catch {
+    return unknown;
+  }
+  if (!Array.isArray(items)) return unknown;
+  const byEndpoint = new Map<string, unknown>();
+  for (const item of items) {
+    const row = asObject(item);
+    const endpointId = typeof row?.endpoint_id === 'string' ? row.endpoint_id : typeof row?.id === 'string' ? row.id : undefined;
+    if (endpointId !== undefined && !byEndpoint.has(endpointId)) byEndpoint.set(endpointId, row?.status);
+  }
+  return endpoints.map(endpoint => {
+    const status = byEndpoint.get(endpoint.id);
+    const known = typeof status === 'string' && Object.hasOwn(UNINSTALL_OUTCOMES, status)
+      ? UNINSTALL_OUTCOMES[status as keyof typeof UNINSTALL_OUTCOMES]
+      : undefined;
+    return known
+      ? { endpointId: endpoint.id, outcome: known[0], note: known[1] }
+      : { endpointId: endpoint.id, outcome: 'unknown', note: UNINSTALL_STATUS_UNKNOWN };
+  });
+}
+
+/**
+ * Uninstalls one program from named computers, as an Action1 run with its Uninstall Software action (template
+ * `uninstall_program`) and no restart. First the installed software of every named computer is read: the program must
+ * be installed there under exactly that name (and version), in one version, the same on every computer, and Action1
+ * must say it can uninstall it. Otherwise nothing is sent. Action1 gets the program by name, install type and one exact
+ * version, never a wildcard or a range. After the run is started, its endpoint results are read once, and the answer
+ * gives each computer's outcome as Action1 states it: queued, running, succeeded, failed or unknown.
+ */
+export async function uninstallSoftware(
+  client: Action1GatewayClient,
+  input: { orgId: string; targets: TargetInput[]; program: ProgramInput },
+): Promise<Json> {
+  const orgSegment = oneOrg(input.orgId);
+  const endpoints = targets(input.targets, MAX_UNINSTALL_TARGETS);
+  const name = programName(input.program.name);
+  const asked = input.program.version === undefined ? undefined : exactVersion(input.program.version);
+  const found: Found[] = [];
+  for (const endpoint of endpoints) {
+    const rows = await installedRows(client, orgSegment, endpoint.id, name);
+    found.push(foundOn(rows, endpoint.id, asked === undefined ? { name } : { name, version: asked }));
+  }
+  const [first] = found;
+  if (found.some(entry => entry.version !== first!.version)) {
+    throw new Error('Refused: the computers have different versions of the program; give the version, or name the computers one version at a time. Nothing was sent.');
+  }
+  if (found.some(entry => entry.installType !== first!.installType)) {
+    throw new Error('Refused: the program is installed in different ways on the computers; name them one kind at a time. Nothing was sent.');
+  }
+  const raw = await client.post(`/automations/instances/${orgSegment}`, {
+    name: `Uninstall software ${stamp()}`,
+    retry_minutes: '1440',
+    endpoints,
+    actions: [
+      {
+        name: 'Uninstall Software',
+        template_id: 'uninstall_program',
+        params: {
+          display_summary: 'Software uninstalled through the gateway.',
+          packages: [{ [`name:${name}.${first!.installType}`]: first!.version }],
+          reboot_options: REBOOT_NO,
+        },
+      },
+    ],
+  });
+  const run = RUN(raw);
+  return {
+    runId: run.id ?? null,
+    program: { name, version: first!.version, installType: first!.installType },
+    computers: await outcomes(client, orgSegment, run.id, endpoints),
+  };
 }
