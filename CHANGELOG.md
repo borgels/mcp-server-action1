@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.8.1 (2026-11-30)
+
+- CI and publish workflows check out the code with `persist-credentials: false`,
+  so the GitHub token is not left in the checkout. No change to the server itself.
+
 ## 0.8.0 (2026-11-29)
 
 - Gateway: new tool `uninstall_software` (`riskLevel: 'destructive'`, off by
