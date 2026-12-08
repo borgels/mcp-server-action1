@@ -96,7 +96,7 @@ Set `ACTION1_BASE_URL` to your data-center region. Regions, the HTTP transport a
 
 - Every caller acts with the rights of one Action1 API identity. Scope those credentials, and put per-user access control in a gateway in front of the server.
 - The client secret and tokens are sent only to the configured Action1 address; redirects are never followed.
-- Text from Action1 is treated as data, not as instructions.
+- Text from Action1 can be written by anyone with access to it, so treat it as untrusted input.
 - Computers, users and the audit log contain personal data, which reaches the language model your client uses.
 
 The security model is in [docs/security.md](docs/security.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
