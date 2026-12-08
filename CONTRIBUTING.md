@@ -19,7 +19,7 @@ support agreement or response time, and not every change will be merged.
 ## Pull requests
 
 1. Fork the repository and branch from `main`.
-2. Keep a pull request to one change. Update the README, CHANGELOG and example
+2. Keep a pull request to one change. Update the README, docs, CHANGELOG and example
    configuration when behaviour or configuration changes.
 3. Run the same checks as CI before you push:
 
@@ -41,7 +41,7 @@ opened, so check your changes before you push.
 
 - Credentials come from the server environment, never from tool arguments.
 - Do not weaken the authentication, per-user isolation, write gates or
-  redaction described in the README and SECURITY.md.
+  redaction described in docs/security.md and SECURITY.md.
 - Add or update tests for every change.
 
 ## License

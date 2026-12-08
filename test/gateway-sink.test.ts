@@ -1,4 +1,4 @@
-// The sink check (README, "Embedding"): nothing that leaves a gateway holds a piece of 6 characters of the client
+// The sink check (docs/embedding.md): nothing that leaves a gateway holds a piece of 6 characters of the client
 // secret. Every output is checked in its final form; known counterexamples and secrets spliced from real outputs.
 import { describe, expect, it } from 'vitest';
 import { createAction1Gateway } from '../src/gateway.js';
