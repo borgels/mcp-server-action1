@@ -1,5 +1,12 @@
 name: Release
 
+# The tarball is attached to a GitHub release for the tag; that is where it is
+# installed from:
+#   npm install -g https://github.com/<owner>/<repository>/releases/download/v1.2.3/<package>-1.2.3.tgz
+# npm and the MCP Registry run only when the repository variable NPM_PUBLISH
+# is `true`. Set it once the package is on npm and its trusted publisher is
+# configured (see below); until then a tag does not fail on the npm step.
+#
 # Push a tag like `v1.2.3` (matching package.json and server.json) to publish
 # that version to npm and the MCP Registry. Both authenticate with the publish
 # job's GitHub OIDC token; no secrets are stored.
@@ -85,7 +92,8 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      # contents: write to create the GitHub release with the tarball.
+      contents: write
       id-token: write
     env:
       # Pinned; bumped by hand (MCP_PUBLISHER_VERSION also in ci.yml).
@@ -109,10 +117,37 @@ jobs:
           name: package
           path: ${{ runner.temp }}/package
 
+      # The installable tarball, attached to a release for the tag. A release
+      # that already exists (a re-run, or one created by hand) gets the
+      # tarball replaced.
+      - name: GitHub release with the tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tarballs=("$RUNNER_TEMP"/package/*.tgz)
+          if [ "${#tarballs[@]}" -ne 1 ]; then
+            echo "::error::expected one tarball, found ${#tarballs[@]}"
+            exit 1
+          fi
+          prerelease=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${tarballs[0]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${tarballs[0]}" --verify-tag \
+              --title "$GITHUB_REF_NAME" --notes "See CHANGELOG.md." "${prerelease[@]}"
+          fi
+
       - name: Install cosign
+        if: vars.NPM_PUBLISH == 'true'
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
       - name: Download and verify mcp-publisher
+        if: vars.NPM_PUBLISH == 'true'
         run: |
           set -euo pipefail
           archive="mcp-publisher_linux_amd64.tar.gz"
@@ -128,6 +163,7 @@ jobs:
 
       # npm requires an explicit dist-tag for pre-release versions.
       - name: Publish to npm
+        if: vars.NPM_PUBLISH == 'true'
         run: |
           set -euo pipefail
           spec="$(node -p 'const p = require("./package.json"); `${p.name}@${p.version}`')"
@@ -149,7 +185,7 @@ jobs:
 
       # The registry reads mcpName from the published npm package.
       - name: Publish to the MCP Registry
-        if: ${{ !contains(github.ref_name, '-') }}
+        if: ${{ vars.NPM_PUBLISH == 'true' && !contains(github.ref_name, '-') }}
         run: |
           set -euo pipefail
           read -r name version < <(node -p 'const s = require("./server.json"); `${encodeURIComponent(s.name)} ${s.version}`')
