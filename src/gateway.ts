@@ -68,6 +68,11 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * The fixed form of the tool's answer, as JSON Schema with an object root, when the tool has one. A successful call
+   * then returns its data as `structuredContent` in this form; an answer that does not fit is passed on as text only.
+   */
+  outputSchema?: GatewayJsonObject;
 }
 
 /**
@@ -105,6 +110,8 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
   /**
    * Every Action1 request the tool may make, relative to the region's API
    * address (…/api/3.0). Empty for a tool that does not call Action1.
@@ -151,9 +158,9 @@ const CLIENT_ID = /^[\x21-\x7E]{8,320}$/;
  * Ajv reject unknown formats in strict mode, and zod checks the values when
  * the call runs.
  */
-function toJsonSchema(schema: z.ZodType): GatewayJsonObject {
+function toJsonSchema(schema: z.ZodType, io: 'input' | 'output' = 'input'): GatewayJsonObject {
   const { $schema: _ignored, ...json } = z.toJSONSchema(schema, {
-    io: 'input',
+    io,
     override: ctx => {
       delete (ctx.jsonSchema as Record<string, unknown>).format;
       delete (ctx.jsonSchema as Record<string, unknown>).pattern;
@@ -178,6 +185,7 @@ function definition(tool: GatewayTool): GatewayToolDefinition {
     riskLevel: tool.riskLevel,
     enabledByDefault: tool.riskLevel === 'read',
     inputSchema: toJsonSchema(tool.schema),
+    ...(tool.outputSchema ? { outputSchema: toJsonSchema(tool.outputSchema, 'output') } : {}),
   };
 }
 
@@ -385,7 +393,10 @@ function buildAction1Gateway(options: Action1GatewayOptions, clientId: string, c
         return errorResult(redactText(`Invalid input for ${tool.name}: ${z.prettifyError(parsed.error)}`, redactor));
       }
       const data = await runGatewayTool(tool, client, parsed.data as Record<string, unknown>);
-      return jsonResult(tool.summary, redactDeep(redactDeep(data, redactor), redactor));
+      const redacted = redactDeep(redactDeep(data, redactor), redactor);
+      // A tool with a fixed form gives structuredContent only when the answer fits it; otherwise the text alone.
+      if (tool.outputSchema && !tool.outputSchema.safeParse(redacted).success) return textResult(tool.summary, redacted);
+      return jsonResult(tool.summary, redacted);
     } catch (error) {
       return errorResult(redactText(error instanceof Error ? error.message : String(error), redactor), failureMetadata(error));
     }
@@ -405,6 +416,11 @@ export type Action1Gateway = ReturnType<typeof createAction1Gateway>;
 function jsonResult(text: string, structuredContent: unknown): GatewayToolResult {
   const data = JSON.parse(JSON.stringify(structuredContent ?? null)) as GatewayJsonValue;
   return { content: [{ type: 'text', text: `${text}\n\n${JSON.stringify(data)}` }], structuredContent: data };
+}
+
+/** The summary and the data as JSON in the text, without structuredContent: an answer that does not fit its form. */
+function textResult(text: string, data: unknown): GatewayToolResult {
+  return { content: [{ type: 'text', text: `${text}\n\n${JSON.stringify(data ?? null)}` }] };
 }
 
 function errorResult(text: string, failure?: GatewayFailure): GatewayToolResult {

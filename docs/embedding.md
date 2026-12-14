@@ -19,7 +19,7 @@ const result = await gateway.callTool('list_endpoints', { orgId }, { caller: use
 - **Network.** Only the region's API address; redirects are never followed; Action1's response bodies are never read into an error (errors start with `Action1 API request failed with HTTP <status>` and our own hint).
 - **Policy.** `{ enableWrites, disabledTools, audit }` from the host (default: no writes, nothing disabled, no audit). The audit sink gets the caller as an HMAC pseudonym, the ids as a hash and errors as fixed codes; a tool whose start record fails does not run.
 - **Failures.** An error result caused by an HTTP error from Action1 (or a refused redirect) carries `failure: { httpStatus, requestId? }`: the status, and Action1's request id only when a response header gives one as a UUID or hex id. Never the response body, Action1's error text or the input.
-- **Catalog.** `action1ToolCatalog` is deeply frozen and lists, per tool, the definition, `upstream` (every Action1 request it may make, relative to `…/api/3.0`) and `broad` (false for all).
+- **Catalog.** `action1ToolCatalog` is deeply frozen and lists, per tool, the definition, `upstream` (every Action1 request it may make, relative to `…/api/3.0`) `broad` (false for all) and, for a tool with a fixed answer form, `outputSchema`: a successful answer then has `structuredContent` in that form, and one that does not fit is passed on as text only.
 
 ## Tools in the gateway
 
@@ -31,6 +31,7 @@ Tools (reads are enabled by default, the writes are not):
 | `check_connection` | read | Token request and a count of organizations. |
 | `list_organizations` | read | Id, name, description. |
 | `list_endpoints`, `get_endpoint` | read | Computers: name, OS, status, last seen, reboot required, update and vulnerability status, counts of missing updates, logged-in user name (left out when it is a mail address); optionally the missing updates. Never IP or MAC addresses, serials, directory groups, custom attributes or comments. |
+| `missing_updates_overview` | read | Which computers miss updates, in one call: reads every computer of the organization (up to 1,000), gives totals (computers, with missing updates, with critical missing, offline, not seen for 30 days, restart needed, missing updates and vulnerabilities) and the computers that miss updates or have not been seen for 30 days, most critical first. Fixed answer form (`outputSchema`); `complete: false` when not every computer was read. Times ISO 8601 in UTC. |
 | `list_endpoint_groups` | read | Groups (id, name, description) and their members. No filters or notification settings. |
 | `list_updates` | read | Missing updates with versions, severity, approval status and patch deadline. No install switches or binaries. |
 | `list_vulnerabilities` | read | CVEs with score, CISA KEV, remediation status, affected software; affected computers; recorded remediations (who by display name only). |

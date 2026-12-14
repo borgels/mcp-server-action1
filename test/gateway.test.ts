@@ -149,6 +149,7 @@ const CALLS: Record<string, GatewayJsonObject[]> = {
   check_connection: [{}],
   list_organizations: [{}],
   list_endpoints: [{ orgId: 'org-1', rebootRequired: 'Yes', updateStatus: 'ERROR' }],
+  missing_updates_overview: [{ orgId: 'org-1' }],
   get_endpoint: [{ orgId: 'org-1', endpointId: 'ep-1', includeMissingUpdates: true }],
   list_endpoint_groups: [{ orgId: 'org-1' }, { orgId: 'org-1', groupId: 'g-1' }, { orgId: 'org-1', groupId: 'g-1', members: true }],
   list_updates: [{ orgId: 'org-1', approvalStatus: 'New' }, { orgId: 'org-1', packageId: 'pkg-1' }],
