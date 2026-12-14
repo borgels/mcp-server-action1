@@ -11,7 +11,7 @@ export const FIXED_CORPUS: readonly string[] = [
   " attempted a change in Action1; refused.",
   " byte limit (",
   " characters long ",
-  " computers or a page could not be read: the totals then cover only the computers read.",
+  " computers, or a page or an entry could not be read: the totals then cover only the computers read.",
   " computers.",
   " days, most critical updates missing first. Times are ISO 8601 in UTC.",
   " days, restart needed, vulnerabilities) and lists the computers that miss updates or have not been seen for ",

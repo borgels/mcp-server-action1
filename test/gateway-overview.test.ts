@@ -139,6 +139,7 @@ describe('missing_updates_overview', () => {
       rebootRequired: false,
       vulnerabilities: 6,
       vulnerabilitiesCritical: 2,
+      vulnerabilitiesOther: 4,
     });
     // A value Action1 did not give is null, never left out.
     expect(rows[3]).toEqual({
@@ -158,6 +159,7 @@ describe('missing_updates_overview', () => {
       rebootRequired: null,
       vulnerabilities: null,
       vulnerabilitiesCritical: null,
+      vulnerabilitiesOther: null,
     });
     expect(JSON.stringify(result)).not.toMatch(/10\.0\.0\.1|00:11:22|SN-1|example\.com/);
   });
@@ -246,6 +248,12 @@ describe('missing_updates_overview', () => {
     expect(data.rows.map(row => row.name)).toEqual(['PC-002', 'PC-003', 'PC-001']);
     expect(data.rows[0]).toMatchObject({ missingUpdates: null, missingCritical: null });
     expect(data.totals).toMatchObject({ withMissingUpdates: 3, withMissingCritical: 2, missingUpdates: 9 });
+  });
+
+  it('adds the vulnerability counts Action1 gave, and is not complete with an entry that is not a computer', async () => {
+    const all = [endpoint(1, { vulnerabilities: { other: 7 } }), null, 'x', endpoint(2, { vulnerabilities: { critical: 1, other: 2 } })];
+    const data = (await gateway(action1(all)).callTool('missing_updates_overview', { orgId: 'org-1' })).structuredContent;
+    expect(data).toMatchObject({ complete: false, totals: { endpoints: 2, vulnerabilities: 10, vulnerabilitiesCritical: 1 } });
   });
 
   it('gives Action1 times as ISO 8601 in UTC', () => {

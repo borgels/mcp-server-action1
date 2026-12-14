@@ -118,7 +118,7 @@ const whole = z.number().int().min(0);
 export const MISSING_UPDATES_OVERVIEW_OUTPUT = z.strictObject({
   organizationId: z.string().describe('The organization asked about, or "all".'),
   readAt: z.string().describe('When the computers were read, ISO 8601 in UTC.'),
-  complete: z.boolean().describe(`False when there are more than ${OVERVIEW_MAX_ENDPOINTS} computers or a page could not be read: the totals then cover only the computers read.`),
+  complete: z.boolean().describe(`False when there are more than ${OVERVIEW_MAX_ENDPOINTS} computers, or a page or an entry could not be read: the totals then cover only the computers read.`),
   totals: z.strictObject({
     // The sums add the counts Action1 gave; a count it did not give adds nothing.
     endpoints: whole.describe('Computers read.'),
@@ -151,6 +151,7 @@ export const MISSING_UPDATES_OVERVIEW_OUTPUT = z.strictObject({
       rebootRequired: z.boolean().nullable(),
       vulnerabilities: whole.nullable().describe('Critical and other; null unless Action1 gave both counts.'),
       vulnerabilitiesCritical: whole.nullable(),
+      vulnerabilitiesOther: whole.nullable(),
     }),
   ).max(100),
 });

@@ -924,6 +924,7 @@ export interface UpdateOverviewRow {
   rebootRequired: boolean | null;
   vulnerabilities: number | null;
   vulnerabilitiesCritical: number | null;
+  vulnerabilitiesOther: number | null;
 }
 
 function code<T extends string>(codes: readonly T[], value: unknown): T | null {
@@ -995,6 +996,7 @@ function overviewRow(raw: unknown, now: number): UpdateOverviewRow {
     rebootRequired: yesNo(source.reboot_required),
     vulnerabilities: vulnerabilitiesCritical === null || vulnerabilitiesOther === null ? null : vulnerabilitiesCritical + vulnerabilitiesOther,
     vulnerabilitiesCritical,
+    vulnerabilitiesOther,
   };
 }
 
@@ -1051,7 +1053,11 @@ export async function missingUpdatesOverview(
       break;
     }
     const items: unknown[] = result.items;
-    for (const item of items) rows.push(overviewRow(item, now));
+    for (const item of items) {
+      // An entry that is not a computer is not counted, and the answer says it is not complete.
+      if (asObject(item)) rows.push(overviewRow(item, now));
+      else complete = false;
+    }
     from += items.length;
     const total = count(result.total_items);
     const more = total !== null ? from < total : items.length === GATEWAY_MAX_LIMIT;
@@ -1079,7 +1085,7 @@ export async function missingUpdatesOverview(
       rebootRequired: rows.filter(row => row.rebootRequired === true).length,
       missingUpdates: sum(row => row.missingCritical) + sum(row => row.missingOther),
       missingCritical: sum(row => row.missingCritical),
-      vulnerabilities: sum(row => row.vulnerabilities ?? row.vulnerabilitiesCritical),
+      vulnerabilities: sum(row => row.vulnerabilitiesCritical) + sum(row => row.vulnerabilitiesOther),
       vulnerabilitiesCritical: sum(row => row.vulnerabilitiesCritical),
     },
     rowsTotal: shown.length,
