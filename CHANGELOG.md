@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.9.0 (2026-12-14)
+
+- Gateway: new read tool `missing_updates_overview` answers "which computers are
+  missing updates?" in one call. It reads every computer of the organization
+  (up to 1,000, ten pages of 100), counts them (computers, with missing updates,
+  with critical updates missing, offline, not seen for 30 days, restart needed,
+  missing updates and vulnerabilities in total) and lists the computers that
+  miss updates or have not been seen for 30 days, most critical updates missing
+  first (`limit`, default 25, at most 100; `rowsTotal` counts them all).
+  `complete` is false when there are more computers or a later page cannot be
+  read. Times are ISO 8601 in UTC; a value Action1 does not give is `null`.
+  Nothing is kept between calls.
+- Gateway: a tool can have a fixed answer form. `missing_updates_overview` has
+  one: the catalog and `action1GatewayTools` carry it as `outputSchema` (JSON
+  Schema), and a successful answer that does not fit it is passed on as text
+  only, without `structuredContent`. The other tools are unchanged.
+
 ## 0.8.1 (2026-11-30)
 
 - CI and publish workflows check out the code with `persist-credentials: false`,

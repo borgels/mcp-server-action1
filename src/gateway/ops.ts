@@ -895,3 +895,200 @@ export async function uninstallSoftware(
     computers: await outcomes(client, orgSegment, run.id, endpoints),
   };
 }
+
+/** Most computers missing_updates_overview reads (10 pages of 100); with more, the answer says complete: false. */
+export const OVERVIEW_MAX_ENDPOINTS = 1_000;
+/** A computer not seen for this many days is stale: its counts may be out of date. */
+export const STALE_DAYS = 30;
+
+const ONLINE_CODES = ['SUCCESS', 'WARNING', 'ERROR'] as const;
+const CONNECTION_CODES = ['Connected', 'Disconnected', 'Pending Uninstall'] as const;
+type OnlineCode = (typeof ONLINE_CODES)[number];
+type ConnectionCode = (typeof CONNECTION_CODES)[number];
+
+/** One computer in missing_updates_overview, in the fixed form of its outputSchema (src/gateway/tools.ts). */
+export interface UpdateOverviewRow {
+  id: string | null;
+  name: string;
+  organizationId: string | null;
+  os: string | null;
+  user: string | null;
+  connection: ConnectionCode | null;
+  onlineStatus: OnlineCode | null;
+  lastSeen: string | null;
+  stale: boolean;
+  updateStatus: OnlineCode | null;
+  missingUpdates: number | null;
+  missingCritical: number | null;
+  missingOther: number | null;
+  rebootRequired: boolean | null;
+  vulnerabilities: number | null;
+  vulnerabilitiesCritical: number | null;
+  vulnerabilitiesOther: number | null;
+}
+
+function code<T extends string>(codes: readonly T[], value: unknown): T | null {
+  return typeof value === 'string' && (codes as readonly string[]).includes(value) ? (value as T) : null;
+}
+
+function textOrNull(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : null;
+}
+
+/** A count Action1 gives as a whole number (or a numeric text); null otherwise. */
+function count(value: unknown): number | null {
+  const number = typeof value === 'string' && /^\d{1,9}$/.test(value.trim()) ? Number(value.trim()) : value;
+  return typeof number === 'number' && Number.isInteger(number) && number >= 0 ? number : null;
+}
+
+function yesNo(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value;
+  if (value === 'Yes') return true;
+  if (value === 'No') return false;
+  return null;
+}
+
+const ACTION1_TIME = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/;
+
+/**
+ * Action1's time (`2026-11-20 08:00:00`, in UTC) as ISO 8601 in UTC (`2026-11-20T08:00:00Z`); a time with another
+ * offset is turned into UTC. Null for anything else.
+ */
+export function isoTime(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const match = ACTION1_TIME.exec(value.trim());
+  if (!match) return null;
+  const zone = match[3] === undefined ? 'Z' : match[3] === 'Z' ? 'Z' : match[3].replace(/^([+-]\d{2}):?(\d{2})$/, '$1:$2');
+  const time = Date.parse(`${match[1]}T${match[2]}${zone}`);
+  // Date.parse rolls an impossible day over (Feb 30 is Mar 2): only a date that stays the same is a date.
+  const day = Date.parse(`${match[1]}T00:00:00Z`);
+  if (Number.isNaN(time) || Number.isNaN(day) || new Date(day).toISOString().slice(0, 10) !== match[1]) return null;
+  return new Date(time).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function overviewRow(raw: unknown, now: number): UpdateOverviewRow {
+  const source = asObject(raw) ?? {};
+  const missing = asObject(source.missing_updates) ?? {};
+  const vulnerable = asObject(source.vulnerabilities) ?? {};
+  const missingCritical = count(missing.critical);
+  const missingOther = count(missing.other);
+  const vulnerabilitiesCritical = count(vulnerable.critical);
+  const vulnerabilitiesOther = count(vulnerable.other);
+  const lastSeen = isoTime(source.last_seen);
+  const id = textOrNull(source.id);
+  const user = safe(source.user);
+  return {
+    id,
+    name: textOrNull(source.name) ?? textOrNull(source.device_name) ?? id ?? '',
+    organizationId: textOrNull(source.organization_id),
+    os: textOrNull(source.OS),
+    user: typeof user === 'string' && user.trim() !== '' ? user.trim() : null,
+    connection: code(CONNECTION_CODES, source.status),
+    onlineStatus: code(ONLINE_CODES, source.online_status),
+    lastSeen,
+    stale: lastSeen !== null && now - Date.parse(lastSeen) > STALE_DAYS * 86_400_000,
+    updateStatus: code(ONLINE_CODES, source.update_status),
+    // A total only when Action1 gave both counts: a missing count is not a zero.
+    missingUpdates: missingCritical === null || missingOther === null ? null : missingCritical + missingOther,
+    missingCritical,
+    missingOther,
+    rebootRequired: yesNo(source.reboot_required),
+    vulnerabilities: vulnerabilitiesCritical === null || vulnerabilitiesOther === null ? null : vulnerabilitiesCritical + vulnerabilitiesOther,
+    vulnerabilitiesCritical,
+    vulnerabilitiesOther,
+  };
+}
+
+/** Critical updates missing: by the count or by the update status (ERROR), whichever says so. */
+function missesCritical(row: UpdateOverviewRow): boolean {
+  return (row.missingCritical ?? 0) > 0 || row.updateStatus === 'ERROR';
+}
+
+/** Updates missing: by either count or by the update status (ERROR or WARNING), whichever says so. */
+function missesUpdates(row: UpdateOverviewRow): boolean {
+  return missesCritical(row) || (row.missingOther ?? 0) > 0 || row.updateStatus === 'WARNING';
+}
+
+/**
+ * Critical updates missing first (by count or status), then most critical updates, then most updates, then most
+ * critical vulnerabilities, then by name.
+ */
+function byUrgency(a: UpdateOverviewRow, b: UpdateOverviewRow): number {
+  return (
+    Number(missesCritical(b)) - Number(missesCritical(a)) ||
+    (b.missingCritical ?? 0) - (a.missingCritical ?? 0) ||
+    (b.missingUpdates ?? 0) - (a.missingUpdates ?? 0) ||
+    (b.vulnerabilitiesCritical ?? 0) - (a.vulnerabilitiesCritical ?? 0) ||
+    a.name.localeCompare(b.name, 'en')
+  );
+}
+
+/**
+ * Every computer of the organization (up to OVERVIEW_MAX_ENDPOINTS), counted, and the ones that miss updates or have
+ * not been seen for STALE_DAYS, most urgent first. Nothing is kept between calls.
+ */
+export async function missingUpdatesOverview(
+  client: Action1GatewayClient,
+  input: { orgId: string; limit?: number },
+): Promise<Json> {
+  const path = `/endpoints/managed/${org(input.orgId)}`;
+  const now = Date.now();
+  const rows: UpdateOverviewRow[] = [];
+  let complete = true;
+  for (let from = 0; ; ) {
+    let raw: unknown;
+    try {
+      raw = await client.get(path, { limit: GATEWAY_MAX_LIMIT, from });
+    } catch (error) {
+      // The first page is the answer: without it there is nothing to count. A later page that fails leaves it incomplete.
+      if (from === 0) throw error;
+      complete = false;
+      break;
+    }
+    const result = (asObject(raw) ?? {}) as ResultPage;
+    if (!Array.isArray(result.items)) {
+      // A page that is not a list of computers: what was read is counted, and the answer says it is not complete.
+      complete = false;
+      break;
+    }
+    const items: unknown[] = result.items;
+    for (const item of items) {
+      // An entry that is not a computer is not counted, and the answer says it is not complete.
+      if (asObject(item)) rows.push(overviewRow(item, now));
+      else complete = false;
+    }
+    from += items.length;
+    const total = count(result.total_items);
+    const more = total !== null ? from < total : items.length === GATEWAY_MAX_LIMIT;
+    if (!more || items.length === 0) {
+      if (more) complete = false;
+      break;
+    }
+    if (from >= OVERVIEW_MAX_ENDPOINTS) {
+      complete = false;
+      break;
+    }
+  }
+  const shown = rows.filter(row => missesUpdates(row) || row.stale).sort(byUrgency);
+  const sum = (pick: (row: UpdateOverviewRow) => number | null) => rows.reduce((total, row) => total + (pick(row) ?? 0), 0);
+  return {
+    organizationId: input.orgId,
+    readAt: new Date(now).toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    complete,
+    totals: {
+      endpoints: rows.length,
+      withMissingUpdates: rows.filter(missesUpdates).length,
+      withMissingCritical: rows.filter(missesCritical).length,
+      offline: rows.filter(row => row.onlineStatus === 'ERROR' || row.connection === 'Disconnected').length,
+      stale: rows.filter(row => row.stale).length,
+      rebootRequired: rows.filter(row => row.rebootRequired === true).length,
+      missingUpdates: sum(row => row.missingCritical) + sum(row => row.missingOther),
+      missingCritical: sum(row => row.missingCritical),
+      vulnerabilities: sum(row => row.vulnerabilitiesCritical) + sum(row => row.vulnerabilitiesOther),
+      vulnerabilitiesCritical: sum(row => row.vulnerabilitiesCritical),
+    },
+    rowsTotal: shown.length,
+    rows: shown.slice(0, input.limit ?? 25),
+  };
+}

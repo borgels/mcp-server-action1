@@ -13,6 +13,9 @@ import {
   listReports,
   listUpdates,
   listVulnerabilities,
+  missingUpdatesOverview,
+  OVERVIEW_MAX_ENDPOINTS,
+  STALE_DAYS,
   setUpdateApprovals,
   listAutomations,
   listSoftwareRepository,
@@ -62,6 +65,11 @@ export interface GatewayTool {
   upstream: readonly GatewayUpstreamOperation[];
   broad?: boolean;
   schema: z.ZodObject;
+  /**
+   * The fixed form of the tool's answer (MCP outputSchema), when it has one. The catalog carries it as JSON Schema; an
+   * answer that does not fit it is passed on as text only, without structuredContent (src/gateway.ts).
+   */
+  outputSchema?: z.ZodObject;
   run: (client: Action1GatewayClient, input: Record<string, unknown>) => Promise<unknown>;
 }
 
@@ -103,6 +111,50 @@ const packageList = (from: string) =>
     .max(50);
 
 const defineTools = (tools: GatewayTool[]): GatewayTool[] => tools;
+
+const statusCode = z.enum(['SUCCESS', 'WARNING', 'ERROR']);
+const whole = z.number().int().min(0);
+/** The answer of missing_updates_overview. A value Action1 did not give is null, never left out. */
+export const MISSING_UPDATES_OVERVIEW_OUTPUT = z.strictObject({
+  organizationId: z.string().describe('The organization asked about, or "all".'),
+  readAt: z.string().describe('When the computers were read, ISO 8601 in UTC.'),
+  complete: z.boolean().describe(`False when there are more than ${OVERVIEW_MAX_ENDPOINTS} computers, or a page or an entry could not be read: the totals then cover only the computers read.`),
+  totals: z.strictObject({
+    // The sums add the counts Action1 gave; a count it did not give adds nothing.
+    endpoints: whole.describe('Computers read.'),
+    withMissingUpdates: whole,
+    withMissingCritical: whole,
+    offline: whole.describe('Online status ERROR or connection Disconnected.'),
+    stale: whole.describe(`Not seen for more than ${STALE_DAYS} days.`),
+    rebootRequired: whole,
+    missingUpdates: whole.describe('Missing updates over all computers read (critical and other).'),
+    missingCritical: whole,
+    vulnerabilities: whole,
+    vulnerabilitiesCritical: whole,
+  }),
+  rowsTotal: whole.describe(`Computers that miss updates or are stale; rows holds the first of them.`),
+  rows: z.array(
+    z.strictObject({
+      id: z.string().nullable().describe('Endpoint id, for get_endpoint and deploy_updates.'),
+      name: z.string(),
+      organizationId: z.string().nullable(),
+      os: z.string().nullable(),
+      user: z.string().nullable().describe('The logged-in user name (null when it looks like a mail address).'),
+      connection: z.enum(['Connected', 'Disconnected', 'Pending Uninstall']).nullable(),
+      onlineStatus: statusCode.nullable(),
+      lastSeen: z.string().nullable().describe('ISO 8601 in UTC.'),
+      stale: z.boolean().describe(`Not seen for more than ${STALE_DAYS} days.`),
+      updateStatus: statusCode.nullable().describe('ERROR: critical updates missing; WARNING: other updates missing.'),
+      missingUpdates: whole.nullable().describe('Critical and other; null unless Action1 gave both counts.'),
+      missingCritical: whole.nullable(),
+      missingOther: whole.nullable(),
+      rebootRequired: z.boolean().nullable(),
+      vulnerabilities: whole.nullable().describe('Critical and other; null unless Action1 gave both counts.'),
+      vulnerabilitiesCritical: whole.nullable(),
+      vulnerabilitiesOther: whole.nullable(),
+    }),
+  ).max(100),
+});
 
 export const GATEWAY_TOOLS: readonly GatewayTool[] = defineTools([
   {
@@ -156,6 +208,20 @@ export const GATEWAY_TOOLS: readonly GatewayTool[] = defineTools([
       ...pageShape,
     }),
     run: (client, input) => listEndpoints(client, input as never),
+  },
+  {
+    name: 'missing_updates_overview',
+    title: 'Action1 computers missing updates',
+    description: `Which computers miss updates, in one call: reads every computer of the organization (up to ${OVERVIEW_MAX_ENDPOINTS}), counts them (missing updates, critical, offline, not seen for ${STALE_DAYS} days, restart needed, vulnerabilities) and lists the computers that miss updates or have not been seen for ${STALE_DAYS} days, most critical updates missing first. Times are ISO 8601 in UTC.`,
+    riskLevel: 'read',
+    summary: 'Action1 computers missing updates.',
+    upstream: [TOKEN, get('/endpoints/managed/{orgId}')],
+    schema: z.strictObject({
+      orgId,
+      limit: z.number().int().min(1).max(100).optional().describe('Computers listed in rows (default 25, at most 100); the totals always cover all.'),
+    }),
+    outputSchema: MISSING_UPDATES_OVERVIEW_OUTPUT,
+    run: (client, input) => missingUpdatesOverview(client, input as never),
   },
   {
     name: 'get_endpoint',
