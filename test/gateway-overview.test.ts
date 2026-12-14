@@ -205,11 +205,55 @@ describe('missing_updates_overview', () => {
     expect(result.content[0]!.text).toMatch(/^Action1 computers missing updates\.\n\n\{"organizationId":"org-1"/);
   });
 
-  it('gives Action1 times as ISO 8601 with an offset', () => {
+  it('keeps paging when Action1 gives no total, and is not complete after a page that is not a list', async () => {
+    const all = Array.from({ length: 150 }, (_, i) => endpoint(i + 1));
+    for (const total of [null, '']) {
+      const fetchImpl = vi.fn<typeof fetch>(async url => {
+        const parsed = new URL(String(url));
+        if (parsed.pathname.endsWith('/oauth2/token')) return json({ access_token: ACCESS_TOKEN, expires_in: 3600 });
+        const from = Number(parsed.searchParams.get('from'));
+        return json({ total_items: total, items: all.slice(from, from + 100) });
+      });
+      const data = (await gateway(fetchImpl).callTool('missing_updates_overview', { orgId: 'org-1' })).structuredContent;
+      expect(data).toMatchObject({ complete: true, totals: { endpoints: 150 } });
+    }
+    const broken = vi.fn<typeof fetch>(async url => {
+      const parsed = new URL(String(url));
+      if (parsed.pathname.endsWith('/oauth2/token')) return json({ access_token: ACCESS_TOKEN, expires_in: 3600 });
+      return Number(parsed.searchParams.get('from')) === 0 ? json({ total_items: 150, items: all.slice(0, 100) }) : json({});
+    });
+    const data = (await gateway(broken).callTool('missing_updates_overview', { orgId: 'org-1' })).structuredContent;
+    expect(data).toMatchObject({ complete: false, totals: { endpoints: 100 } });
+    const empty = vi.fn<typeof fetch>(async url =>
+      String(url).endsWith('/oauth2/token') ? json({ access_token: ACCESS_TOKEN, expires_in: 3600 }) : json({}),
+    );
+    expect((await gateway(empty).callTool('missing_updates_overview', { orgId: 'org-1' })).structuredContent).toMatchObject({
+      complete: false,
+      totals: { endpoints: 0 },
+    });
+  });
+
+  it('does not read a count Action1 did not give as zero, and puts critical by status first', async () => {
+    const all = [
+      endpoint(1, { update_status: 'WARNING', missing_updates: { critical: 0, other: 9 } }),
+      endpoint(2, { update_status: 'ERROR', missing_updates: { critical: null, other: 0 } }),
+      endpoint(3, { update_status: 'ERROR', missing_updates: {} }),
+    ];
+    const data = (await gateway(action1(all)).callTool('missing_updates_overview', { orgId: 'org-1' })).structuredContent as {
+      rows: Array<{ name: string; missingUpdates: number | null; missingCritical: number | null }>;
+      totals: { withMissingUpdates: number; withMissingCritical: number; missingUpdates: number };
+    };
+    expect(data.rows.map(row => row.name)).toEqual(['PC-002', 'PC-003', 'PC-001']);
+    expect(data.rows[0]).toMatchObject({ missingUpdates: null, missingCritical: null });
+    expect(data.totals).toMatchObject({ withMissingUpdates: 3, withMissingCritical: 2, missingUpdates: 9 });
+  });
+
+  it('gives Action1 times as ISO 8601 in UTC', () => {
     expect(isoTime('2026-11-20 08:00:00')).toBe('2026-11-20T08:00:00Z');
     expect(isoTime('2026-11-20T08:00:00.123Z')).toBe('2026-11-20T08:00:00Z');
-    expect(isoTime('2026-11-20T08:00:00+0100')).toBe('2026-11-20T08:00:00+01:00');
-    expect(isoTime('2026-11-20T08:00:00-05:00')).toBe('2026-11-20T08:00:00-05:00');
+    expect(isoTime('2026-11-20T08:00:00+0100')).toBe('2026-11-20T07:00:00Z');
+    expect(isoTime('2026-11-20T22:00:00-05:00')).toBe('2026-11-21T03:00:00Z');
+    expect(isoTime('2026-02-30 08:00:00')).toBeNull();
     expect(isoTime('yesterday')).toBeNull();
     expect(isoTime('2026-13-45 08:00:00')).toBeNull();
     expect(isoTime(null)).toBeNull();

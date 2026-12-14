@@ -120,6 +120,7 @@ export const MISSING_UPDATES_OVERVIEW_OUTPUT = z.strictObject({
   readAt: z.string().describe('When the computers were read, ISO 8601 in UTC.'),
   complete: z.boolean().describe(`False when there are more than ${OVERVIEW_MAX_ENDPOINTS} computers or a page could not be read: the totals then cover only the computers read.`),
   totals: z.strictObject({
+    // The sums add the counts Action1 gave; a count it did not give adds nothing.
     endpoints: whole.describe('Computers read.'),
     withMissingUpdates: whole,
     withMissingCritical: whole,
@@ -144,11 +145,11 @@ export const MISSING_UPDATES_OVERVIEW_OUTPUT = z.strictObject({
       lastSeen: z.string().nullable().describe('ISO 8601 in UTC.'),
       stale: z.boolean().describe(`Not seen for more than ${STALE_DAYS} days.`),
       updateStatus: statusCode.nullable().describe('ERROR: critical updates missing; WARNING: other updates missing.'),
-      missingUpdates: whole.nullable(),
+      missingUpdates: whole.nullable().describe('Critical and other; null unless Action1 gave both counts.'),
       missingCritical: whole.nullable(),
       missingOther: whole.nullable(),
       rebootRequired: z.boolean().nullable(),
-      vulnerabilities: whole.nullable(),
+      vulnerabilities: whole.nullable().describe('Critical and other; null unless Action1 gave both counts.'),
       vulnerabilitiesCritical: whole.nullable(),
     }),
   ).max(100),

@@ -951,16 +951,19 @@ function yesNo(value: unknown): boolean | null {
 const ACTION1_TIME = /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$/;
 
 /**
- * Action1's time (`2026-11-20 08:00:00`, in UTC) as ISO 8601 with an offset (`2026-11-20T08:00:00Z`); a time that
- * already has an offset keeps it. Null for anything else.
+ * Action1's time (`2026-11-20 08:00:00`, in UTC) as ISO 8601 in UTC (`2026-11-20T08:00:00Z`); a time with another
+ * offset is turned into UTC. Null for anything else.
  */
 export function isoTime(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const match = ACTION1_TIME.exec(value.trim());
   if (!match) return null;
   const zone = match[3] === undefined ? 'Z' : match[3] === 'Z' ? 'Z' : match[3].replace(/^([+-]\d{2}):?(\d{2})$/, '$1:$2');
-  const iso = `${match[1]}T${match[2]}${zone}`;
-  return Number.isNaN(Date.parse(iso)) ? null : iso;
+  const time = Date.parse(`${match[1]}T${match[2]}${zone}`);
+  // Date.parse rolls an impossible day over (Feb 30 is Mar 2): only a date that stays the same is a date.
+  const day = Date.parse(`${match[1]}T00:00:00Z`);
+  if (Number.isNaN(time) || Number.isNaN(day) || new Date(day).toISOString().slice(0, 10) !== match[1]) return null;
+  return new Date(time).toISOString().replace(/\.\d{3}Z$/, 'Z');
 }
 
 function overviewRow(raw: unknown, now: number): UpdateOverviewRow {
@@ -985,29 +988,33 @@ function overviewRow(raw: unknown, now: number): UpdateOverviewRow {
     lastSeen,
     stale: lastSeen !== null && now - Date.parse(lastSeen) > STALE_DAYS * 86_400_000,
     updateStatus: code(ONLINE_CODES, source.update_status),
-    missingUpdates: missingCritical === null && missingOther === null ? null : (missingCritical ?? 0) + (missingOther ?? 0),
+    // A total only when Action1 gave both counts: a missing count is not a zero.
+    missingUpdates: missingCritical === null || missingOther === null ? null : missingCritical + missingOther,
     missingCritical,
     missingOther,
     rebootRequired: yesNo(source.reboot_required),
-    vulnerabilities:
-      vulnerabilitiesCritical === null && vulnerabilitiesOther === null ? null : (vulnerabilitiesCritical ?? 0) + (vulnerabilitiesOther ?? 0),
+    vulnerabilities: vulnerabilitiesCritical === null || vulnerabilitiesOther === null ? null : vulnerabilitiesCritical + vulnerabilitiesOther,
     vulnerabilitiesCritical,
   };
 }
 
-/** Missing updates: by the counts, or by the update status when Action1 gave no counts. */
-function missesUpdates(row: UpdateOverviewRow): boolean {
-  if (row.missingUpdates !== null) return row.missingUpdates > 0;
-  return row.updateStatus === 'ERROR' || row.updateStatus === 'WARNING';
-}
-
+/** Critical updates missing: by the count or by the update status (ERROR), whichever says so. */
 function missesCritical(row: UpdateOverviewRow): boolean {
-  return row.missingCritical !== null ? row.missingCritical > 0 : row.updateStatus === 'ERROR';
+  return (row.missingCritical ?? 0) > 0 || row.updateStatus === 'ERROR';
 }
 
-/** Most critical updates missing first, then most updates, then most critical vulnerabilities, then by name. */
+/** Updates missing: by either count or by the update status (ERROR or WARNING), whichever says so. */
+function missesUpdates(row: UpdateOverviewRow): boolean {
+  return missesCritical(row) || (row.missingOther ?? 0) > 0 || row.updateStatus === 'WARNING';
+}
+
+/**
+ * Critical updates missing first (by count or status), then most critical updates, then most updates, then most
+ * critical vulnerabilities, then by name.
+ */
 function byUrgency(a: UpdateOverviewRow, b: UpdateOverviewRow): number {
   return (
+    Number(missesCritical(b)) - Number(missesCritical(a)) ||
     (b.missingCritical ?? 0) - (a.missingCritical ?? 0) ||
     (b.missingUpdates ?? 0) - (a.missingUpdates ?? 0) ||
     (b.vulnerabilitiesCritical ?? 0) - (a.vulnerabilitiesCritical ?? 0) ||
@@ -1038,11 +1045,16 @@ export async function missingUpdatesOverview(
       break;
     }
     const result = (asObject(raw) ?? {}) as ResultPage;
-    const items = Array.isArray(result.items) ? result.items : [];
+    if (!Array.isArray(result.items)) {
+      // A page that is not a list of computers: what was read is counted, and the answer says it is not complete.
+      complete = false;
+      break;
+    }
+    const items: unknown[] = result.items;
     for (const item of items) rows.push(overviewRow(item, now));
     from += items.length;
-    const total = Number(result.total_items);
-    const more = Number.isFinite(total) ? from < total : items.length === GATEWAY_MAX_LIMIT;
+    const total = count(result.total_items);
+    const more = total !== null ? from < total : items.length === GATEWAY_MAX_LIMIT;
     if (!more || items.length === 0) {
       if (more) complete = false;
       break;
@@ -1065,9 +1077,9 @@ export async function missingUpdatesOverview(
       offline: rows.filter(row => row.onlineStatus === 'ERROR' || row.connection === 'Disconnected').length,
       stale: rows.filter(row => row.stale).length,
       rebootRequired: rows.filter(row => row.rebootRequired === true).length,
-      missingUpdates: sum(row => row.missingUpdates),
+      missingUpdates: sum(row => row.missingCritical) + sum(row => row.missingOther),
       missingCritical: sum(row => row.missingCritical),
-      vulnerabilities: sum(row => row.vulnerabilities),
+      vulnerabilities: sum(row => row.vulnerabilities ?? row.vulnerabilitiesCritical),
       vulnerabilitiesCritical: sum(row => row.vulnerabilitiesCritical),
     },
     rowsTotal: shown.length,
